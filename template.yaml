@@ -1,0 +1,530 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  FairDraw - a provably fair limited-release drop draw. Serverless: API Gateway (REST, API key),
+  Lambda, DynamoDB (single table + GSI + secrets table), SQS, EventBridge schedule and a private S3 bucket.
+
+# ---------------------------------------------------------------------------
+# Parameters
+# ---------------------------------------------------------------------------
+Parameters:
+  StageName:
+    Type: String
+    Default: prod
+    Description: API Gateway stage name and resource name suffix.
+
+  EntryPepper:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: >-
+      Server secret mixed into every receipt (SHA-256 dropId:userId:pepper). Never commit it.
+      In production store it in SSM Parameter Store (SecureString) and resolve it at deploy time.
+
+  CorsOrigin:
+    Type: String
+    Default: "'*'"
+    Description: >-
+      Allowed CORS origin for the API. Keep the surrounding quotes, e.g. "'https://d1example.cloudfront.net'".
+      Restrict this to your CloudFront distribution for the deployed front end.
+
+  CloseGraceSeconds:
+    Type: Number
+    Default: 30
+    Description: Wait after closesAt for the entry queue to drain before the list is fixed.
+
+  RevealDelaySeconds:
+    Type: Number
+    Default: 60
+    MinValue: 60
+    Description: Wait after closing before the seed is revealed (spec requires >= 60 seconds).
+
+  ThrottleRate:
+    Type: Number
+    Default: 50
+    Description: Requests per second on the usage plan. Exceeding it is where the 429 comes from.
+
+  ThrottleBurst:
+    Type: Number
+    Default: 100
+
+  MonthlyQuota:
+    Type: Number
+    Default: 200000
+
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+    MinValue: 1
+    Description: >-
+      CloudWatch Logs retention (in days) for every function's log group, so logs do not accumulate
+      cost. Must be one of the values CloudWatch accepts (1, 3, 5, 7, 14, 30, ...).
+
+  TickReservedConcurrency:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: >-
+      Reserved concurrent executions for the tick function. The default 0 leaves it unreserved, which
+      is the safe choice on a new account whose Lambda concurrency limit can be very low (reserving 1
+      can make the deploy fail). Set it to 1 to serialise ticks. Either way, overlapping ticks cannot
+      publish different lists: the S3 create-only write (IfNoneMatch: '*') and the conditional DynamoDB
+      status updates (status = OPEN -> CLOSED -> DRAWN) are the primary protection, and this reservation
+      is only defence in depth.
+
+  TracingMode:
+    Type: String
+    Default: PassThrough
+    AllowedValues: [PassThrough, Active]
+    Description: >-
+      X-Ray tracing mode for every function. PassThrough (the default) disables active tracing, so no
+      traces are recorded and there is no trace-related cost. Set to Active only when you actually want
+      traces - X-Ray is metered (a monthly free tier, then per-trace charges).
+
+# ---------------------------------------------------------------------------
+# Conditions
+# ---------------------------------------------------------------------------
+Conditions:
+  # Parameters arrive as strings, so compare against the string "0". True only
+  # when the operator explicitly asks for a reservation (> 0), which keeps
+  # ReservedConcurrentExecutions a number when it is applied.
+  HasTickReservedConcurrency: !Not [!Equals [!Ref TickReservedConcurrency, "0"]]
+
+# ---------------------------------------------------------------------------
+# Global function settings
+# ---------------------------------------------------------------------------
+Globals:
+  Function:
+    Runtime: nodejs24.x
+    Architectures: [arm64]
+    Timeout: 10
+    MemorySize: 256
+    # Off by default (PassThrough) so X-Ray adds no metered cost; set the TracingMode
+    # parameter to Active when you actually want traces.
+    Tracing: !Ref TracingMode
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref FairDrawTable
+        SECRETS_TABLE_NAME: !Ref FairDrawSecretsTable
+        QUEUE_URL: !Ref EntryQueue
+        BUCKET_NAME: !Ref PublishedBucket
+        CLOSE_GRACE_SECONDS: !Ref CloseGraceSeconds
+        REVEAL_DELAY_SECONDS: !Ref RevealDelaySeconds
+        CORS_ORIGIN: !Ref CorsOrigin
+        # NOTE: ENTRY_PEPPER is intentionally NOT global. Only enterDrop gets it.
+
+Resources:
+
+  # -------------------------------------------------------------------------
+  # Data store: single table + one GSI, plus a separate secrets table
+  # -------------------------------------------------------------------------
+  FairDrawTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'FairDraw-${StageName}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: PK, AttributeType: S }
+        - { AttributeName: SK, AttributeType: S }
+        - { AttributeName: GSI1PK, AttributeType: S }
+        - { AttributeName: GSI1SK, AttributeType: S }
+      KeySchema:
+        - { AttributeName: PK, KeyType: HASH }
+        - { AttributeName: SK, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - { AttributeName: GSI1PK, KeyType: HASH }
+            - { AttributeName: GSI1SK, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+      SSESpecification: { SSEEnabled: true }
+
+  FairDrawSecretsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'FairDrawSecrets-${StageName}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: PK, AttributeType: S }
+      KeySchema:
+        - { AttributeName: PK, KeyType: HASH }
+      SSESpecification: { SSEEnabled: true }
+
+  # -------------------------------------------------------------------------
+  # Private bucket for published artefacts (no public read path)
+  # -------------------------------------------------------------------------
+  PublishedBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+
+  # -------------------------------------------------------------------------
+  # Entry queue (standard, not FIFO) + dead-letter queue
+  # -------------------------------------------------------------------------
+  EntryDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'fairdraw-entries-dlq-${StageName}'
+      MessageRetentionPeriod: 1209600
+
+  EntryQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'fairdraw-entries-${StageName}'
+      VisibilityTimeout: 60
+      MessageRetentionPeriod: 345600
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt EntryDLQ.Arn
+        maxReceiveCount: 5
+
+  # -------------------------------------------------------------------------
+  # REST API with an API key + usage plan (this is where 429 comes from)
+  # -------------------------------------------------------------------------
+  FairDrawApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub 'fairdraw-api-${StageName}'
+      StageName: !Ref StageName
+      Auth:
+        ApiKeyRequired: true
+      Cors:
+        AllowOrigin: !Sub "'${CorsOrigin}'"
+        AllowHeaders: "'content-type,x-api-key'"
+        AllowMethods: "'GET,POST,OPTIONS'"
+
+  FairDrawApiKey:
+    Type: AWS::ApiGateway::ApiKey
+    Properties:
+      Name: !Sub 'fairdraw-key-${StageName}'
+      Enabled: true
+      StageKeys:
+        - RestApiId: !Ref FairDrawApi
+          StageName: !Ref FairDrawApi.Stage
+
+  FairDrawUsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    Properties:
+      UsagePlanName: !Sub 'fairdraw-usage-${StageName}'
+      Throttle:
+        RateLimit: !Ref ThrottleRate
+        BurstLimit: !Ref ThrottleBurst
+      Quota:
+        Limit: !Ref MonthlyQuota
+        Period: MONTH
+      ApiStages:
+        - ApiId: !Ref FairDrawApi
+          Stage: !Ref FairDrawApi.Stage
+
+  FairDrawUsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref FairDrawApiKey
+      KeyType: API_KEY
+      UsagePlanId: !Ref FairDrawUsagePlan
+
+  # -------------------------------------------------------------------------
+  # Log groups with bounded retention, so CloudWatch Logs do not accumulate cost
+  # forever. Each function below points its LoggingConfig at its own group (the
+  # name matches Lambda's default /aws/lambda/<function-name>). Creating the
+  # group here also means the retention is applied from the first deploy.
+  # -------------------------------------------------------------------------
+  ListDropsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/fairdraw-list-drops-${StageName}'
+      RetentionInDays: !Ref LogRetentionDays
+
+  GetDropLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/fairdraw-get-drop-${StageName}'
+      RetentionInDays: !Ref LogRetentionDays
+
+  EnterDropLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/fairdraw-enter-drop-${StageName}'
+      RetentionInDays: !Ref LogRetentionDays
+
+  WriteEntryLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/fairdraw-write-entry-${StageName}'
+      RetentionInDays: !Ref LogRetentionDays
+
+  ListEntriesLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/fairdraw-list-entries-${StageName}'
+      RetentionInDays: !Ref LogRetentionDays
+
+  GetResultLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/fairdraw-get-result-${StageName}'
+      RetentionInDays: !Ref LogRetentionDays
+
+  TickLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/fairdraw-tick-${StageName}'
+      RetentionInDays: !Ref LogRetentionDays
+
+  # -------------------------------------------------------------------------
+  # Functions - each one is independently deployed and scoped to what it needs
+  # -------------------------------------------------------------------------
+
+  # GET /drops  - read-only listing via the GSI
+  ListDropsFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: false, Target: node20, Sourcemap: false }
+    Properties:
+      FunctionName: !Sub 'fairdraw-list-drops-${StageName}'
+      CodeUri: ./backend
+      Handler: src/handlers/drops.listDrops
+      Description: List drops (GET /drops)
+      LoggingConfig: { LogGroup: !Ref ListDropsLogGroup }
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:Query]
+              Resource:
+                - !GetAtt FairDrawTable.Arn
+                - !Sub '${FairDrawTable.Arn}/index/*'
+      Events:
+        Api:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FairDrawApi
+            Path: /drops
+            Method: get
+
+  # GET /drops/{id}
+  GetDropFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: false, Target: node20, Sourcemap: false }
+    Properties:
+      FunctionName: !Sub 'fairdraw-get-drop-${StageName}'
+      CodeUri: ./backend
+      Handler: src/handlers/drops.getDrop
+      Description: Get one drop (GET /drops/{id})
+      LoggingConfig: { LogGroup: !Ref GetDropLogGroup }
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem]
+              Resource: !GetAtt FairDrawTable.Arn
+      Events:
+        Api:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FairDrawApi
+            Path: /drops/{id}
+            Method: get
+
+  # POST /drops/{id}/enter - validates, computes the receipt, enqueues.
+  # The ONLY function that holds the pepper.
+  EnterDropFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: false, Target: node20, Sourcemap: false }
+    Properties:
+      FunctionName: !Sub 'fairdraw-enter-drop-${StageName}'
+      CodeUri: ./backend
+      Handler: src/handlers/enterDrop.handler
+      Description: Queue an entry (POST /drops/{id}/enter)
+      LoggingConfig: { LogGroup: !Ref EnterDropLogGroup }
+      Environment:
+        Variables:
+          ENTRY_PEPPER: !Ref EntryPepper
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem]
+              Resource: !GetAtt FairDrawTable.Arn
+            - Effect: Allow
+              Action: [sqs:SendMessage]
+              Resource: !GetAtt EntryQueue.Arn
+      Events:
+        Api:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FairDrawApi
+            Path: /drops/{id}/enter
+            Method: post
+
+  # SQS consumer - writes entries with a conditional put
+  WriteEntryFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: false, Target: node20, Sourcemap: false }
+    Properties:
+      FunctionName: !Sub 'fairdraw-write-entry-${StageName}'
+      CodeUri: ./backend
+      Handler: src/handlers/writeEntry.handler
+      Description: Persist entries from SQS (one per user per drop)
+      LoggingConfig: { LogGroup: !Ref WriteEntryLogGroup }
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:PutItem]
+              Resource: !GetAtt FairDrawTable.Arn
+      Events:
+        EntryQueueEvent:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt EntryQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+
+  # GET /drops/{id}/entries
+  ListEntriesFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: false, Target: node20, Sourcemap: false }
+    Properties:
+      FunctionName: !Sub 'fairdraw-list-entries-${StageName}'
+      CodeUri: ./backend
+      Handler: src/handlers/getPublished.listEntries
+      Description: Published entries list (GET /drops/{id}/entries)
+      LoggingConfig: { LogGroup: !Ref ListEntriesLogGroup }
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem]
+              Resource: !GetAtt FairDrawTable.Arn
+            - Effect: Allow
+              Action: [s3:GetObject]
+              Resource: !Sub '${PublishedBucket.Arn}/*'
+            - Effect: Allow
+              Action: [s3:ListBucket]
+              Resource: !GetAtt PublishedBucket.Arn
+      Events:
+        Api:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FairDrawApi
+            Path: /drops/{id}/entries
+            Method: get
+
+  # GET /drops/{id}/result
+  GetResultFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: false, Target: node20, Sourcemap: false }
+    Properties:
+      FunctionName: !Sub 'fairdraw-get-result-${StageName}'
+      CodeUri: ./backend
+      Handler: src/handlers/getPublished.getResult
+      Description: Published result (GET /drops/{id}/result)
+      LoggingConfig: { LogGroup: !Ref GetResultLogGroup }
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem]
+              Resource: !GetAtt FairDrawTable.Arn
+            - Effect: Allow
+              Action: [s3:GetObject]
+              Resource: !Sub '${PublishedBucket.Arn}/*'
+            - Effect: Allow
+              Action: [s3:ListBucket]
+              Resource: !GetAtt PublishedBucket.Arn
+      Events:
+        Api:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FairDrawApi
+            Path: /drops/{id}/result
+            Method: get
+
+  # EventBridge tick, every minute: close and draw. The only reader of seeds.
+  TickFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: false, Target: node20, Sourcemap: false }
+    Properties:
+      FunctionName: !Sub 'fairdraw-tick-${StageName}'
+      CodeUri: ./backend
+      Handler: src/handlers/tick.handler
+      Timeout: 60
+      MemorySize: 512
+      # Serialising ticks is optional: ReservedConcurrentExecutions is applied only
+      # when TickReservedConcurrency > 0 (default 0 -> AWS::NoValue), because a new
+      # account's Lambda concurrency limit can be very low and reserving 1 can fail
+      # the deploy. Correctness does not depend on it - the S3 create-only write and
+      # the conditional DynamoDB status updates already stop two overlapping ticks
+      # from publishing different lists.
+      ReservedConcurrentExecutions: !If [HasTickReservedConcurrency, !Ref TickReservedConcurrency, !Ref 'AWS::NoValue']
+      Description: Close and draw drops on a one-minute schedule
+      LoggingConfig: { LogGroup: !Ref TickLogGroup }
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:Query, dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource:
+                - !GetAtt FairDrawTable.Arn
+                - !Sub '${FairDrawTable.Arn}/index/*'
+            - Effect: Allow
+              Action: [dynamodb:GetItem]
+              Resource: !GetAtt FairDrawSecretsTable.Arn
+            - Effect: Allow
+              Action: [s3:GetObject, s3:PutObject]
+              Resource: !Sub '${PublishedBucket.Arn}/*'
+            - Effect: Allow
+              Action: [s3:ListBucket]
+              Resource: !GetAtt PublishedBucket.Arn
+            - Effect: Allow
+              Action: [sqs:GetQueueAttributes]
+              Resource: !GetAtt EntryQueue.Arn
+      Events:
+        TickSchedule:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 minute)
+            Description: FairDraw close/draw sweep
+
+# ---------------------------------------------------------------------------
+# Outputs
+# ---------------------------------------------------------------------------
+Outputs:
+  ApiUrl:
+    Description: Base URL of the API stage. Send x-api-key on every request.
+    Value: !Sub 'https://${FairDrawApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}'
+
+  ApiKeyId:
+    Description: >-
+      API key ID. Retrieve the value with:
+      aws apigateway get-api-key --api-key <id> --include-value --query value --output text
+    Value: !Ref FairDrawApiKey
+
+  TableName:
+    Value: !Ref FairDrawTable
+
+  SecretsTableName:
+    Value: !Ref FairDrawSecretsTable
+
+  BucketName:
+    Value: !Ref PublishedBucket
+
+  QueueUrl:
+    Value: !Ref EntryQueue
+
+  DistributionUrlHint:
+    Description: Point this at your CloudFront distribution so CORS can be restricted.
+    Value: !Sub "CloudFront domain -> set CorsOrigin to \"'https://<domain>'\" and redeploy"
