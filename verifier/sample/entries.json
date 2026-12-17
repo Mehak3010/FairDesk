@@ -1,0 +1,13 @@
+{
+  "algorithm": "v1",
+  "dropId": "drop_summer_01",
+  "listHash": "4503536c8c92443a618a44a44e270180239e9b5cbb9eafb196e8733a4e5b413b",
+  "count": 5,
+  "receipts": [
+    "dfc0bc608a098591e60ffdec5adfabddde2c7bc5d0776641bb5806cff61f999c",
+    "94ef3a312d056b89ffafb6f186b7aa07b6db706bebb100e5536d55ee41486b0b",
+    "52e82f8228d8c77b84545131d8500aef7a7c19ce67a18226a0d46de93554edde",
+    "f1d3adef42bf910a6d9d7a0663831615ab178bacc82ff44add9290b28b093640",
+    "fae23e7e96ae4d16705cd67ec00194ff9fad205a6c908ed38a901c5865571cdc"
+  ]
+}
