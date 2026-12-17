@@ -1,0 +1,137 @@
+{
+  "algorithm": "v1",
+  "generatedBy": "backend/scripts/emit-vectors.js",
+  "note": "Frozen cross-language contract. Do not regenerate to make a failing test pass.",
+  "vectors": [
+    {
+      "name": "draw-3-of-5",
+      "algorithm": "v1",
+      "dropId": "drop_summer_01",
+      "seedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "capacity": 3,
+      "receipts": [
+        "dfc0bc608a098591e60ffdec5adfabddde2c7bc5d0776641bb5806cff61f999c",
+        "94ef3a312d056b89ffafb6f186b7aa07b6db706bebb100e5536d55ee41486b0b",
+        "52e82f8228d8c77b84545131d8500aef7a7c19ce67a18226a0d46de93554edde",
+        "f1d3adef42bf910a6d9d7a0663831615ab178bacc82ff44add9290b28b093640",
+        "fae23e7e96ae4d16705cd67ec00194ff9fad205a6c908ed38a901c5865571cdc"
+      ],
+      "expected": {
+        "commitment": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+        "listHash": "4503536c8c92443a618a44a44e270180239e9b5cbb9eafb196e8733a4e5b413b",
+        "winners": [
+          "f1d3adef42bf910a6d9d7a0663831615ab178bacc82ff44add9290b28b093640",
+          "52e82f8228d8c77b84545131d8500aef7a7c19ce67a18226a0d46de93554edde",
+          "fae23e7e96ae4d16705cd67ec00194ff9fad205a6c908ed38a901c5865571cdc"
+        ]
+      }
+    },
+    {
+      "name": "draw-all-when-capacity-exceeds-entries",
+      "algorithm": "v1",
+      "dropId": "drop_winter_02",
+      "seedHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "capacity": 5,
+      "receipts": [
+        "0bc3015dde1af71339a21e07778731e5a3c291376d599a9076600e05ca128238",
+        "4816ab7d9c606a87392e5bd0e65ac61ff5a0a143b970741455fdd370a97fb079"
+      ],
+      "expected": {
+        "commitment": "af9613760f72635fbdb44a5a0a63c39f12af30f950a6ee5c971be188e89c4051",
+        "listHash": "51d19b2baef4f0b12696a0166733ddba73dec12a0595bc0ebb5b610e22c1d536",
+        "winners": [
+          "4816ab7d9c606a87392e5bd0e65ac61ff5a0a143b970741455fdd370a97fb079",
+          "0bc3015dde1af71339a21e07778731e5a3c291376d599a9076600e05ca128238"
+        ]
+      }
+    },
+    {
+      "name": "draw-1-of-8-odd-count",
+      "algorithm": "v1",
+      "dropId": "drop_spring_03",
+      "seedHex": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "capacity": 1,
+      "receipts": [
+        "3f6488b047053cee91d09f576a115afabb649ec4626ef7668fbf03bc5fe5d126",
+        "ff455d0b6e5a28e930525d0903f8be006553d89c887829667f306da3bf3f59ba",
+        "4900b26fff27bccab71ebdb455c573e2fd926bf1448b5f2a89d112985d747296",
+        "d3936ef9e83b975b596f7635ecdd92b59146c5d7a00e757719133b20da9bd71e",
+        "4fb0ff9c2aad33073f8efad3d4efbc5b67fe8037a178c5d01db613bc13515f68",
+        "59ca19bfb3b083b9339f757dd0bcbccf00de0a3497032f48783a81e35e46c3f4",
+        "df618752e4f1cd196436df055e3862eec0f42e50121aa4b05aa82995740e00e6",
+        "61ee3fe4c65084b2ca9d6d32496ba59f90f0fda9a68f0a1ee837e455cfbe4a0f"
+      ],
+      "expected": {
+        "commitment": "6685009530c3e0f4488b95aae1639525821f4c5f660b3cb8da6bf474b09f7f37",
+        "listHash": "03bd483bade7416d2673374e00c8a2e03a6531f35848ce08fc83521a08432d96",
+        "winners": [
+          "3f6488b047053cee91d09f576a115afabb649ec4626ef7668fbf03bc5fe5d126"
+        ]
+      }
+    }
+  ],
+  "receiptVectors": [
+    {
+      "name": "receipt-basic",
+      "dropId": "drop_summer_01",
+      "userId": "u1",
+      "pepper": "test-pepper-do-not-use-in-production",
+      "expected": "dfc0bc608a098591e60ffdec5adfabddde2c7bc5d0776641bb5806cff61f999c"
+    },
+    {
+      "name": "receipt-colon-containing-ids",
+      "dropId": "drop:with:colons",
+      "userId": "user:42",
+      "pepper": "test-pepper-do-not-use-in-production",
+      "expected": "6aadaa2d9da04a1e2f1be134fbec8592642b4ed4dfc9ebafef267f4f60de0da9"
+    }
+  ],
+  "errorVectors": [
+    {
+      "name": "invalid-seed-short",
+      "seedHex": "abcd",
+      "receipts": [
+        "aa"
+      ],
+      "capacity": 1,
+      "expectError": "INVALID_SEED"
+    },
+    {
+      "name": "invalid-seed-nonhex",
+      "seedHex": "zz0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "receipts": [
+        "aa"
+      ],
+      "capacity": 1,
+      "expectError": "INVALID_SEED"
+    },
+    {
+      "name": "invalid-capacity-zero",
+      "seedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "receipts": [
+        "aa"
+      ],
+      "capacity": 0,
+      "expectError": "INVALID_CAPACITY"
+    },
+    {
+      "name": "invalid-capacity-fraction",
+      "seedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "receipts": [
+        "aa"
+      ],
+      "capacity": 1.5,
+      "expectError": "INVALID_CAPACITY"
+    },
+    {
+      "name": "duplicate-receipt",
+      "seedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "receipts": [
+        "aa",
+        "aa"
+      ],
+      "capacity": 1,
+      "expectError": "DUPLICATE_RECEIPT"
+    }
+  ]
+}

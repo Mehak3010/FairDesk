@@ -1,0 +1,30 @@
+node_modules/
+dist/
+build/
+.aws-sam/
+coverage/
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Local env / secrets
+.env
+.env.*
+!**/.env.example
+
+# Frontend
+frontend/dist/
+
+# OS
+.DS_Store
+Thumbs.db
+
+samconfig.toml
+
+samconfig.toml
+/entries.json
+/result.json

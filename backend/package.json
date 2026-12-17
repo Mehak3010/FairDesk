@@ -1,0 +1,26 @@
+{
+  "name": "fairdraw-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FairDraw backend: Node.js Lambdas and the public, versioned draw algorithm.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "jest --coverage",
+    "test:watch": "jest --watch",
+    "emit:vectors": "node scripts/emit-vectors.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.658.0",
+    "@aws-sdk/client-s3": "^3.658.0",
+    "@aws-sdk/client-sqs": "^3.658.0",
+    "@aws-sdk/lib-dynamodb": "^3.658.0",
+    "esbuild": "^0.28.2"
+  },
+  "devDependencies": {
+    "aws-sdk-client-mock": "^4.0.1",
+    "jest": "^29.7.0"
+  }
+}
