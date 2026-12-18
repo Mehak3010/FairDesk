@@ -1,0 +1,105 @@
+name: Deploy
+
+# Deploys the SAM stack. Uses GitHub OIDC to assume an AWS role, so no long-lived
+# access keys live in the repo. Bootstrap the role once with
+# scripts/github-oidc-role.yaml (see README).
+#
+# Required repository secrets:
+#   AWS_DEPLOY_ROLE_ARN  ARN of the role created by scripts/github-oidc-role.yaml
+#   ENTRY_PEPPER         the receipt pepper (>= 16 chars); never commit it
+# Optional repository secrets:
+#   CORS_ORIGIN          e.g. https://d1example.cloudfront.net (defaults to *)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'template.yaml'
+      - 'scripts/github-oidc-role.yaml'
+      - '.github/workflows/deploy.yml'
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-southeast-2
+  STACK_NAME: fairdraw
+  STAGE: prod
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Backend tests
+        working-directory: backend
+        run: npm ci && npx jest --coverage
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verifier tests
+        run: python -m unittest discover -s verifier -t verifier -v
+
+  deploy:
+    name: SAM deploy
+    needs: test
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: SAM build
+        run: sam build --build-in-source
+
+      - name: SAM deploy
+        env:
+          # Optional secret; an empty value falls back to * in the shell below.
+          CORS_ORIGIN: ${{ secrets.CORS_ORIGIN }}
+        run: |
+          CORS_ORIGIN="${CORS_ORIGIN:-*}"
+          sam deploy \
+            --stack-name "$STACK_NAME" \
+            --region "$AWS_REGION" \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset \
+            --capabilities CAPABILITY_IAM \
+            --parameter-overrides \
+              StageName="$STAGE" \
+              EntryPepper="${{ secrets.ENTRY_PEPPER }}" \
+              CorsOrigin="$CORS_ORIGIN"
+
+      # Front-end hosting is a manual step for now: build frontend/ locally, then
+      # publish frontend/dist to the stack's bucket (see the BucketName output).
+      # The template creates no CloudFront distribution, so there is nothing to
+      # invalidate here.

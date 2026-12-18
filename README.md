@@ -297,7 +297,25 @@ Stack outputs give you the `ApiUrl`, the `ApiKeyId` (fetch its value with `aws a
 ### CI/CD
 
 - [`ci.yml`](.github/workflows/ci.yml) runs backend Jest (with coverage), the Python verifier tests + CLI, and a frontend build on every push and pull request.
-- [`deploy.yml`](.github/workflows/deploy.yml) runs `sam build` / `sam deploy` and publishes the frontend, authenticating with **GitHub OIDC** — no long-lived AWS keys in the repo. Bootstrap the role once with [`scripts/github-oidc-role.yaml`](scripts/github-oidc-role.yaml), then set repository secrets `AWS_DEPLOY_ROLE_ARN` and `ENTRY_PEPPER` (and optionally `CORS_ORIGIN`, `CLOUDFRONT_DISTRIBUTION_ID`).
+- [`deploy.yml`](.github/workflows/deploy.yml) runs `sam build` / `sam deploy`, authenticating with **GitHub OIDC** — no long-lived AWS keys in the repo. It assumes a deploy role bootstrapped once with [`scripts/github-oidc-role.yaml`](scripts/github-oidc-role.yaml), which **uses an existing** GitHub OIDC provider rather than creating one. Create the provider once per account (you can only have one per URL):
+
+  ```bash
+  aws iam create-open-id-connect-provider \
+    --url https://token.actions.githubusercontent.com \
+    --client-id-list sts.amazonaws.com
+  ```
+
+  Then deploy the role, passing its ARN as the new `OidcProviderArn` parameter (placeholder shown):
+
+  ```bash
+  sam deploy --template-file scripts/github-oidc-role.yaml \
+    --stack-name fairdraw-github-oidc --capabilities CAPABILITY_IAM \
+    --parameter-overrides \
+      GitHubOrg=<github-org> GitHubRepo=<repo> Branch=main \
+      OidcProviderArn=arn:aws:iam::<account-id>:oidc-provider/token.actions.githubusercontent.com
+  ```
+
+  Finally set the repository secrets `AWS_DEPLOY_ROLE_ARN` (the stack's `RoleArn` output) and `ENTRY_PEPPER` (optionally `CORS_ORIGIN`). Front-end hosting is a manual step — see [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ### Creating a drop (admin)
 

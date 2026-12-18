@@ -14,6 +14,37 @@ aws sts get-caller-identity
 
 ---
 
+## Optional: CI/CD bootstrap (GitHub Actions via OIDC)
+
+Only needed if you want the [`Deploy`](../.github/workflows/deploy.yml) workflow to deploy for you. It authenticates with GitHub OIDC, so no long-lived AWS keys live in the repo. This is independent of the ordered steps below.
+
+**1. Create the GitHub OIDC provider once** (skip if the account already has one — you can only have one per URL):
+
+```bash
+aws iam create-open-id-connect-provider \
+  --url https://token.actions.githubusercontent.com \
+  --client-id-list sts.amazonaws.com
+```
+
+Its ARN is `arn:aws:iam::<account-id>:oidc-provider/token.actions.githubusercontent.com`.
+
+**2. Deploy the deploy role**, passing that ARN as `OidcProviderArn` (the template uses the existing provider; it does not create one):
+
+```bash
+sam deploy --template-file scripts/github-oidc-role.yaml \
+  --stack-name fairdraw-github-oidc \
+  --capabilities CAPABILITY_IAM \
+  --parameter-overrides \
+    GitHubOrg=<github-org> \
+    GitHubRepo=<repo> \
+    Branch=main \
+    OidcProviderArn=arn:aws:iam::<account-id>:oidc-provider/token.actions.githubusercontent.com
+```
+
+**3. Set the repository secret `AWS_DEPLOY_ROLE_ARN`** to that stack's `RoleArn` output (and add `ENTRY_PEPPER`, optionally `CORS_ORIGIN`).
+
+---
+
 ## a. Set a $1 AWS Budgets alert (console)
 
 Do this **before** deploying anything.
