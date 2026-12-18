@@ -46,7 +46,10 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
               StringLike:
-                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}/${GitHubRepo}:ref:refs/heads/${Branch}'
+                # GitHub's OIDC 'sub' now embeds immutable IDs after the owner and
+                # repo (repo:owner@<id>/repo@<id>:ref:...), so match the name
+                # prefixes with '*' to accept both the old and new formats.
+                token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOrg}*/${GitHubRepo}*:ref:refs/heads/${Branch}'
       # Scoped to the services SAM deploys for FairDraw: CloudFormation, Lambda
       # (functions + SQS event source mappings), API Gateway (REST API, stage, API
       # key, usage plan), DynamoDB, SQS, EventBridge, CloudWatch Logs (log groups
