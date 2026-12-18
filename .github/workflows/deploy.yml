@@ -63,6 +63,19 @@ jobs:
         with:
           use-installer: true
 
+      # TEMPORARY debug step: prints the OIDC token claims so the trust policy's
+      # 'sub' can be matched exactly. Remove once the deploy works.
+      - name: Show OIDC token claims (debug)
+        run: |
+          TOKEN=$(curl -sS -H "authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+          python3 - "$TOKEN" <<'PY'
+          import base64, json, sys
+          p = sys.argv[1].split('.')[1]
+          p += '=' * (-len(p) % 4)
+          print(json.dumps(json.loads(base64.urlsafe_b64decode(p)), indent=2))
+          PY
+
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
