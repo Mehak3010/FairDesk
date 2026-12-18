@@ -105,6 +105,7 @@ jobs:
             --region "$AWS_REGION" \
             --no-confirm-changeset \
             --no-fail-on-empty-changeset \
+            --resolve-s3 \
             --capabilities CAPABILITY_IAM \
             --parameter-overrides \
               StageName="$STAGE" \
