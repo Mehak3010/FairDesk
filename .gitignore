@@ -23,8 +23,19 @@ frontend/dist/
 .DS_Store
 Thumbs.db
 
+# SAM deploy config written by `sam deploy --guided`
 samconfig.toml
 
-samconfig.toml
+# Downloaded inputs for the verifier (scripts/verify-draw.ps1)
+artifacts/
+
+# k6 summary export read by scripts/fill-results.js - never commit a run
+load-test/summary.json
+
+# Ad-hoc verifier downloads at the repository root
 /entries.json
 /result.json
+
+frontend-dist.zip
+
+frontend-dist.zip

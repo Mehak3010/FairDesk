@@ -1,5 +1,9 @@
 # FairDraw: a provably fair drop draw
 
+_live link: pending_
+
+**Summary.** FairDraw is a serverless, provably-fair drop draw: entrants join a one-entry-per-user list while the seed stays hidden behind a published `SHA-256` commitment, the list is frozen and published, and only then is the seed revealed — so anyone can recompute the winners from public data. It is a one-week system-design exploration built on AWS SAM (Lambda, DynamoDB, SQS, EventBridge, S3, API Gateway), a React + Vite front end and an independent Python verifier; three implementations of the same public algorithm are pinned to frozen cross-language test vectors.
+
 A one-week serverless system-design exploration of a trust problem: **when a limited release draws far more entrants than there are pairs, how can an entrant check that the winners were chosen fairly?**
 
 FairDraw lets anyone recompute the winners from public data. Whether the operator was honest or not, the entrant no longer has to take it on faith.
@@ -17,6 +21,19 @@ FairDraw lets anyone recompute the winners from public data. Whether the operato
 3. **Anyone can recompute the winners from public data.** The algorithm is public and versioned. The operator cannot pick a different seed afterwards, because it would no longer match the published commitment; it cannot swap the list afterwards, because it would no longer match the published `listHash`.
 
 **What it does *not* prove: that entrants are real people.** The draw is fair with respect to *who gets picked from the list*. It says nothing about *how the list was built*: **a bot can still enter, and a human can still enter many times with different identities.** There is no personhood check, no CAPTCHA, no device fingerprinting — those are deliberate non-goals of v1. FairDraw closes the *transparency* gap in the award step; it does not close the *botting* gap in the entry step. Naming this limit is part of the point: a reviewer should trust a project that states where its guarantees stop.
+
+---
+
+## Limits and non-goals
+
+- **The draw is provably fair; the entrant list is not verified.** A bot can still enter, and one person can enter many times with different `userId`s — there is no personhood check, CAPTCHA or duplicate-identity detection in v1.
+- **One entry per `userId`, not per person.**
+- **Timing granularity is one minute** — the tick is `rate(1 minute)`, so closes and reveals land within a minute of their floors.
+- **The operator can still withhold or delay.** FairDraw makes a dishonest draw *detectable*; it cannot force publication or a timely reveal.
+- **Not zero-knowledge.** Fairness rests on commit–reveal plus a published algorithm, which is verifiable but not a formal ZK construction.
+- **Reference scale only** — thousands of entries on a single-region stack, not millions.
+
+Full detail is in [Limitations and non-goals (v1)](#limitations-and-non-goals-v1) below.
 
 ---
 
@@ -50,6 +67,42 @@ FairDraw lets anyone recompute the winners from public data. Whether the operato
 
 ## Architecture
 
+```mermaid
+flowchart TD
+  Browser["Browser (React + Vite)"]
+  Api["API Gateway REST<br/>API key + usage plan"]
+  Drops["drops Lambda<br/>GET /drops, GET /drops/:id"]
+  Enter["enterDrop Lambda<br/>POST /drops/:id/enter"]
+  Published["getPublished Lambda<br/>GET /drops/:id/entries, /result"]
+  Table[("DynamoDB FairDraw<br/>drops + entries")]
+  Secrets[("DynamoDB FairDrawSecrets<br/>seedHex (tick only)")]
+  Queue["SQS entry queue (standard)"]
+  DLQ["SQS dead-letter queue"]
+  Write["writeEntry Lambda<br/>conditional put"]
+  Bucket[("S3 published bucket (private)<br/>entries.json, result.json")]
+  Tick["tick Lambda<br/>rate(1 minute)"]
+  Event["EventBridge schedule"]
+
+  Browser -->|"x-api-key"| Api
+  Api --> Drops --> Table
+  Api --> Enter
+  Enter --> Table
+  Enter --> Queue
+  Queue --> Write --> Table
+  Queue -.->|"after maxReceiveCount"| DLQ
+  Api --> Published
+  Published --> Table
+  Published --> Bucket
+  Event --> Tick
+  Tick --> Table
+  Tick --> Secrets
+  Tick --> Bucket
+  Tick -->|"queue attributes"| Queue
+```
+
+<details>
+<summary>Same topology as a text flow</summary>
+
 ```
 Browser (React + Vite)  --build-->  S3 (private bucket)
         |                                   ^
@@ -66,6 +119,8 @@ EventBridge  rate(1 minute)  ->  tick Lambda
     - close drops past closesAt + grace (once the queue is empty): publish entries.json
     - draw CLOSED drops after the reveal delay: read seed from FairDrawSecrets, publish result.json
 ```
+
+</details>
 
 The whole topology lives in [`template.yaml`](template.yaml) (AWS SAM). Each function is deployed independently and scoped to exactly the permissions it needs.
 
@@ -187,7 +242,7 @@ Tests were written first for the pure draw function, then the implementation was
 
 | Suite | What it covers | Result (measured) |
 | --- | --- | --- |
-| Backend — Jest | algorithm, handlers, status, SQS consumer, drop listing | **61 passed, 61 total**, 6 suites |
+| Backend — Jest | algorithm, handlers, status, SQS consumer, drop listing, load-test result writer | **69 passed, 69 total**, 7 suites |
 | Backend — coverage | statements / branches / functions / lines | **96.29% / 78.34% / 98.27% / 98.47%** (line gate ≥ 80% enforced in `jest.config.js`) |
 | Verifier — Python `unittest` | independent v1 implementation + vectors | **9 passed** |
 | Verifier — CLI | end-to-end `verify.py` over the sample drop | **PASS** (commitment, listHash, winners, entries.json cross-check) |
@@ -211,28 +266,40 @@ cd frontend && npm ci && npm run build
 
 The load test ([`load-test/enter.js`](load-test/enter.js), k6) fires 5,000 entry attempts at an OPEN drop and measures **correctness**, **latency** and **throttling**. Throttled `429`s are *expected* — that is the usage plan doing its job — and are counted, not treated as failures. `5xx` responses are always failures.
 
-After the run, `enter_accepted` is compared against the published `entries.json` count, and the drawn result is checked with the Python verifier.
+Run it with a summary export, then let [`scripts/fill-results.js`](scripts/fill-results.js) write the measured values into the table below:
 
 ```bash
 k6 run load-test/enter.js \
+  --summary-export=load-test/summary.json \
   -e BASE_URL=https://<api-id>.execute-api.ap-southeast-2.amazonaws.com/prod \
   -e API_KEY=<api key value> \
   -e DROP_ID=drop_xxxxxxxxxxxx
+
+# writes only the block between the LOADTEST markers in this README
+node scripts/fill-results.js \
+  --summary load-test/summary.json --drop-id drop_xxxxxxxxxxxx
 ```
 
-**Measured load-test numbers — pending deploy.** These are intentionally left blank rather than guessed. After the first run against the deployed stack, fill in the table below (the k6 `handleSummary` prints every field):
+The full procedure — including how to raise the usage plan's throttle for the run and put it back afterwards — is in [docs/LOADTEST.md](docs/LOADTEST.md).
+
+**Measured load-test numbers.** These come from a real k6 summary export, written by `scripts/fill-results.js`; anything not yet measured stays `_pending_`.
+
+<!-- LOADTEST:START -->
 
 | Metric | Value |
 | --- | --- |
-| attempts | 5000 |
+| requests sent | _pending_ |
 | accepted (202) | _pending_ |
 | throttled (429) | _pending_ |
-| server errors | _pending_ |
+| server errors (5xx) | _pending_ |
+| latency p50 | _pending_ |
 | latency p95 | _pending_ |
-| receipts match `entries.json` | _pending_ |
-| Python verifier verdict | _pending_ |
+| test date | _pending_ |
+| drop id | _pending_ |
 
-The thresholds in the script are `enter_server_errors == 0`, `enter_latency_ms p(95) < 3000` and `checks rate > 0.99`.
+<!-- LOADTEST:END -->
+
+The thresholds in the script are `enter_server_errors == 0`, `enter_latency_ms p(95) < 3000` and `checks rate > 0.99`. `429`s are not failures: they show the usage plan shedding load as designed. After the run, also confirm `enter_accepted` matches the published `entries.json` count and that the Python verifier prints `PASS`.
 
 ---
 
@@ -248,8 +315,8 @@ frontend/       React + Vite app: entrant page and public verify page
 verifier/       Independent Python implementation, CLI and sample data
 vectors/        Frozen cross-language test vectors (the contract)
 load-test/      k6 entry load test
-scripts/        github-oidc-role.yaml (deploy role bootstrap)
-docs/           DEPLOY.md (step-by-step deploy + credit plan)
+scripts/        github-oidc-role.yaml (deploy role bootstrap), verify-draw.ps1, fill-results.js
+docs/           DEPLOY.md (deploy + credit plan), LOADTEST.md, DEMO.md, CV.md, PREFLIGHT.md
 template.yaml   AWS SAM template (the whole topology)
 .github/        ci.yml (tests + build) and deploy.yml (SAM deploy via OIDC)
 ```
@@ -332,7 +399,9 @@ It generates the seed, stores it privately, and prints **only the commitment**. 
 
 ---
 
-## Verifying a draw
+## How to verify a draw yourself
+
+There are **three independent verifiers**, all recomputing the commitment, the `listHash` and the winners from the same public data, so a bug in one cannot silently "verify" itself.
 
 **In the browser.** Open the verify page, enter the drop id (or paste a `result.json`). It recomputes, with Web Crypto, the commitment, the `listHash` and the winners, and compares each against the published values. `PASS` means the operator's published answer is exactly what your machine just reproduced.
 
@@ -344,6 +413,23 @@ python verifier/verify.py --result result.json --entries entries.json \
 ```
 
 It checks that the seed hashes to the commitment, the receipts hash to the `listHash`, and the winners recompute exactly, then exits `0` on success and `1` otherwise.
+
+**With Node** — the reference module. The reference implementation is the pure `draw()` the Lambdas use; run it directly over a published `result.json`:
+
+```bash
+node -e '
+const fs = require("node:fs");
+const { draw } = require("./backend/src/lib/fairdraw");
+const r = JSON.parse(fs.readFileSync("result.json", "utf8"));
+const got = draw({ seedHex: r.seed, receipts: r.receipts, capacity: r.capacity });
+const ok = got.commitment === r.commitment && got.listHash === r.listHash
+  && JSON.stringify(got.winners) === JSON.stringify(r.winners);
+console.log(ok ? "RESULT: PASS" : "RESULT: FAIL");
+process.exit(ok ? 0 : 1);
+'
+```
+
+On Windows, [`scripts/verify-draw.ps1`](scripts/verify-draw.ps1) downloads both published documents and runs the Python verifier in one step (see [docs/DEPLOY.md](docs/DEPLOY.md)).
 
 ---
 

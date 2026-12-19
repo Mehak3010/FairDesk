@@ -1,0 +1,24 @@
+{
+  "_comment": "SYNTHETIC TEST DATA - not a real measurement. Hand-written fixture for the fill-results Jest test only. Its numbers (repeated digits) are deliberately unreal and must never be copied into the README.",
+  "metrics": {
+    "http_reqs": { "type": "counter", "contains": "default", "values": { "count": 33333, "rate": 12.5 } },
+    "enter_accepted": { "type": "counter", "contains": "default", "values": { "count": 11111, "rate": 4.2 } },
+    "enter_throttled": { "type": "counter", "contains": "default", "values": { "count": 22222, "rate": 8.3 } },
+    "enter_server_errors": { "type": "counter", "contains": "default", "values": { "count": 0, "rate": 0 } },
+    "enter_other": { "type": "counter", "contains": "default", "values": { "count": 0, "rate": 0 } },
+    "enter_latency_ms": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "avg": 40,
+        "min": 10,
+        "med": 123,
+        "p(90)": 200,
+        "p(95)": 246,
+        "p(99)": 300,
+        "max": 400,
+        "count": 11111
+      }
+    }
+  }
+}

@@ -161,26 +161,47 @@ python verifier/verify.py --result result.json --entries entries.json
 
 It checks that the seed hashes to the commitment, the receipts hash to the `listHash`, the winners recompute exactly, and the two documents agree. It prints `RESULT: PASS` and exits `0` on success.
 
+On Windows, [`scripts/verify-draw.ps1`](../scripts/verify-draw.ps1) does the two downloads **and** runs the verifier in one step. It saves the documents under `artifacts/<drop id>/` (git-ignored, UTF-8 without BOM), sends the API key only as the `x-api-key` header (it is never printed or written to disk) and forwards the verifier's exit code:
+
+```powershell
+powershell -File scripts/verify-draw.ps1 `
+  -Api "$API_URL" -Key "<api key>" -DropId "<drop id>"
+```
+
+It exits non-zero if the verifier fails, so it can gate a script or a demo.
+
 ---
 
-## f. Host the built front end, then restrict CORS
+## f. Host the front end
 
-Build the front end:
+The front end is a static Vite build. It reads two variables at **build** time: `VITE_API_URL` (the stack's `ApiUrl` output) and `VITE_API_KEY` (the key value from `ApiKeyId`). Set both from the stack outputs before building:
 
 ```bash
+API_URL=$(aws cloudformation describe-stacks --stack-name fairdraw --region ap-southeast-2 \
+  --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)
+API_KEY_ID=$(aws cloudformation describe-stacks --stack-name fairdraw --region ap-southeast-2 \
+  --query "Stacks[0].Outputs[?OutputKey=='ApiKeyId'].OutputValue" --output text)
+API_KEY=$(aws apigateway get-api-key --api-key "$API_KEY_ID" --include-value --region ap-southeast-2 \
+  --query value --output text)
+
+# .env.production is consumed by the build (see frontend/.env.example)
+printf 'VITE_API_URL=%s\nVITE_API_KEY=%s\n' "$API_URL" "$API_KEY" > frontend/.env.production
+
 npm --prefix frontend ci
 npm --prefix frontend run build        # outputs frontend/dist
 ```
 
-**Option 1 — AWS Amplify (console, manual deployment; also credit activity 1).**
-In the Amplify console, create a new app and choose manual deployment, then upload the contents of `frontend/dist` (zip the folder). Note the Amplify URL it gives you.
+> **The API key is public.** Vite inlines `VITE_*` variables into the bundle, so anyone can read the key from the served JavaScript. That is fine here: the usage plan's **throttle** (`ThrottleRate`/`ThrottleBurst`) and **monthly quota** (`MonthlyQuota`) are what limit abuse, not the key's secrecy. The key identifies the client for metering; it is not an authorization secret. Treat a leaked key as a metering nuisance, not a breach — rotate it by redeploying and re-building the front end.
 
-**Option 2 — S3 + CloudFront.**
-Upload `frontend/dist` to a bucket and serve it through a CloudFront distribution. Note the distribution URL.
+**Upload to AWS Amplify (manual deployment; also credit activity 1).**
+In the Amplify console, create a new app and choose **manual deployment**, then upload the contents of `frontend/dist` (zip the folder and drop it in the console). Amplify gives you a URL like `https://<branch>.<app-id>.amplifyapp.com`. Note it.
 
-Either way, point the API's CORS at that URL instead of `*` and redeploy:
+(Alternative: upload `frontend/dist` to a bucket and serve it through CloudFront. Note the distribution URL.)
+
+**Then restrict CORS to that URL.** Point the API at the hosted front end instead of `*`, set the same value as the repository secret, and redeploy:
 
 ```bash
+# 1) the live stack's CORS
 sam deploy \
   --parameter-overrides \
     StageName=prod \
@@ -189,7 +210,13 @@ sam deploy \
     TickReservedConcurrency=0
 ```
 
-(For local development you can leave CORS at `*`. The front end stores the API URL and key in `localStorage` via the settings panel, so the same build can point at any deployment.)
+```powershell
+# 2) the repository secret used by the Deploy workflow, so the next automated
+#    deploy keeps the same origin (GitHub UI -> Settings -> Secrets -> Actions,
+#    or: gh secret set CORS_ORIGIN --body "https://<your-front-end-url>")
+```
+
+Keep the surrounding quotes on `CorsOrigin` (`"'https://…'"`). For local development you can leave CORS at `*`. The front end also lets a reviewer override the API URL and key in the settings panel (stored in `localStorage`), so one build can point at any deployment.
 
 ---
 
