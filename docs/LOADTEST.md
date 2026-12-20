@@ -97,9 +97,13 @@ It reads the summary export and rewrites only the block between the
 `<!-- LOADTEST:START -->` and `<!-- LOADTEST:END -->` markers in `README.md`.
 The drop id is not in the k6 summary, so it is passed with `--drop-id`; the test
 date defaults to the summary file's timestamp and can be overridden with
-`--date YYYY-MM-DD`. Anything the summary does not contain stays `_pending_`,
-and if a required metric is missing the script exits with a clear error and
-changes nothing.
+`--date YYYY-MM-DD`. Preview it first with `--dry-run`, which prints the block it
+would write and changes nothing. The latency trend is required — if it is missing
+the script exits with a clear error and changes nothing. Counters are different:
+k6 omits a custom metric that never received a sample, so a status counter the
+summary lacks is recorded as a truthful `0` (a run with no `429`s means
+`throttled 0`); `enter.js` also thresholds each status counter so it is always
+exported explicitly.
 
 Commit the README as its own change so the number's provenance is obvious.
 
