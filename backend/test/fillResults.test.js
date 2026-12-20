@@ -11,9 +11,10 @@
  */
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
-const { parseSummary, renderBlock, fillReadme, START, END, PENDING } = require('../../scripts/fill-results.js');
+const { main, parseSummary, renderBlock, fillReadme, START, END, PENDING } = require('../../scripts/fill-results.js');
 
 const FIXTURE_PATH = path.join(__dirname, 'fixtures', 'k6-summary.synthetic.json');
 const fixture = JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf8'));
@@ -50,10 +51,19 @@ describe('parseSummary', () => {
     expect(parseSummary({ metrics }).requestsSent).toBe(11111 + 22222 + 0 + 0);
   });
 
-  it('throws a clear error naming the missing required metrics', () => {
+  it('treats a counter k6 omitted (it had no samples) as zero', () => {
+    // Real k6 drops a custom metric that never fired; for a counter that means 0.
+    const metrics = { ...fixture.metrics };
+    delete metrics.enter_throttled;
+    delete metrics.enter_other;
+    const parsed = parseSummary({ metrics });
+    expect(parsed.throttled).toBe(0);
+    expect(parsed.accepted).toBe(11111);
+  });
+
+  it('throws a clear error when the latency trend is missing (no real run)', () => {
     const broken = { metrics: { enter_accepted: { values: { count: 1 } } } };
     expect(() => parseSummary(broken)).toThrow(/missing required metric/i);
-    expect(() => parseSummary(broken)).toThrow(/throttled \(429\)/);
     expect(() => parseSummary(broken)).toThrow(/latency p95/);
   });
 });
@@ -102,5 +112,52 @@ describe('fillReadme', () => {
 
   it('throws when the markers are missing', () => {
     expect(() => fillReadme('# no markers here', {})).toThrow(/markers/);
+  });
+});
+
+describe('--dry-run', () => {
+  let tmpDir;
+  let readmePath;
+
+  beforeEach(() => {
+    // Everything happens in a throwaway temp directory: the real README is never
+    // opened, so the synthetic fixture's numbers can never reach it.
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fill-results-dryrun-'));
+    readmePath = path.join(tmpDir, 'README.md');
+    fs.writeFileSync(readmePath, `# Title\n\nbefore\n${START}\nstale table\n${END}\nafter\n`, 'utf8');
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('prints the block it would write and changes no file', () => {
+    const before = fs.readFileSync(readmePath, 'utf8');
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    let printed;
+    try {
+      main(['--summary', FIXTURE_PATH, '--readme', readmePath, '--drop-id', 'drop_synthetic', '--dry-run']);
+    } finally {
+      printed = log.mock.calls.map((call) => call.join(' ')).join('\n');
+      log.mockRestore();
+    }
+
+    expect(printed).toMatch(/dry run/i);
+    expect(printed).toContain(START);
+    expect(printed).toContain('| accepted (202) | 11111 |');
+    expect(printed).toContain('| throttled (429) | 22222 |');
+    // The file is byte-for-byte unchanged.
+    expect(fs.readFileSync(readmePath, 'utf8')).toBe(before);
+  });
+
+  it('would have changed the file without --dry-run (sanity check)', () => {
+    const before = fs.readFileSync(readmePath, 'utf8');
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      main(['--summary', FIXTURE_PATH, '--readme', readmePath, '--drop-id', 'drop_synthetic']);
+    } finally {
+      log.mockRestore();
+    }
+    expect(fs.readFileSync(readmePath, 'utf8')).not.toBe(before);
   });
 });

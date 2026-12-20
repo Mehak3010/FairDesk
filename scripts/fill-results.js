@@ -23,7 +23,10 @@
  *     --summary load-test/summary.json \
  *     --drop-id drop_summer_01 \
  *     [--date 2026-12-19] \
- *     [--readme README.md]
+ *     [--readme README.md] \
+ *     [--dry-run]
+ *
+ * `--dry-run` prints the block it would write and changes nothing.
  *
  * `--drop-id` is required because the k6 summary does not record the drop. The
  * date defaults to the summary file's modification date (when the run ended) and
@@ -77,9 +80,15 @@ function parseSummary(summary) {
     return value;
   };
 
-  const accepted = need(metricValue(readMetric(summary, METRIC.accepted), 'count'), 'accepted (202)');
-  const throttled = need(metricValue(readMetric(summary, METRIC.throttled), 'count'), 'throttled (429)');
-  const serverErrors = need(metricValue(readMetric(summary, METRIC.serverErrors), 'count'), 'server errors (5xx)');
+  // Counters measure how many times an event happened, so a counter that k6 left
+  // out of the summary is a truthful 0 (k6 omits a metric that received no
+  // samples). The latency trend, by contrast, only exists if the run happened:
+  // its absence means the file is wrong, so those stay required.
+  const counter = (name) => metricValue(readMetric(summary, name), 'count') ?? 0;
+  const accepted = counter(METRIC.accepted);
+  const throttled = counter(METRIC.throttled);
+  const serverErrors = counter(METRIC.serverErrors);
+  const other = counter(METRIC.other);
 
   const latency = readMetric(summary, METRIC.latency);
   const p50 = need(metricValue(latency, 'med'), 'latency p50');
@@ -93,8 +102,7 @@ function parseSummary(summary) {
   // counter; otherwise sum the counters the script records.
   let requestsSent = metricValue(readMetric(summary, METRIC.requests), 'count');
   if (requestsSent === undefined) {
-    const other = metricValue(readMetric(summary, METRIC.other), 'count');
-    requestsSent = accepted + throttled + serverErrors + (other || 0);
+    requestsSent = accepted + throttled + serverErrors + other;
   }
 
   return {
@@ -165,10 +173,11 @@ function isoDate(date) {
   return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}`;
 }
 
-function main() {
-  const args = parseArgs(process.argv.slice(2));
+function main(argv = process.argv.slice(2)) {
+  const args = parseArgs(argv);
   const summaryPath = asString(args.summary) || 'load-test/summary.json';
   const readmePath = asString(args.readme) || 'README.md';
+  const dryRun = args['dry-run'] === true;
 
   if (!fs.existsSync(summaryPath)) {
     throw new Error(`k6 summary not found at ${summaryPath} (run k6 with --summary-export first)`);
@@ -183,6 +192,12 @@ function main() {
   }
   values.dropId = dropId;
   values.date = asString(args.date) || isoDate(fs.statSync(summaryPath).mtime);
+
+  if (dryRun) {
+    console.log(`Dry run: nothing was written. Would put this block into ${readmePath}:`);
+    console.log(renderBlock(values));
+    return;
+  }
 
   const readme = fs.readFileSync(readmePath, 'utf8');
   const updated = fillReadme(readme, values);
@@ -207,4 +222,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseSummary, renderBlock, fillReadme, START, END, PENDING };
+module.exports = { main, parseSummary, renderBlock, fillReadme, START, END, PENDING };

@@ -56,6 +56,12 @@ export const options = {
     enter_server_errors: ['count==0'],
     enter_latency_ms: ['p(95)<3000'],
     checks: ['rate>0.99'],
+    // k6 omits a custom metric that received no samples unless a threshold
+    // references it. These no-op bounds force the status counters into the
+    // summary export as explicit 0s, so a clean run (no 429s, no 5xx) still
+    // records `throttled: 0` rather than leaving the metric out entirely.
+    enter_throttled: ['count>=0'],
+    enter_other: ['count>=0'],
   },
   summaryTrendStats: ['avg', 'min', 'med', 'p(90)', 'p(95)', 'p(99)', 'max', 'count'],
 };
@@ -104,10 +110,16 @@ export default function () {
 }
 
 export function handleSummary(data) {
-  const acceptedCount = data.metrics.enter_accepted ? data.metrics.enter_accepted.values.count : 0;
-  const throttledCount = data.metrics.enter_throttled ? data.metrics.enter_throttled.values.count : 0;
-  const serverCount = data.metrics.enter_server_errors ? data.metrics.enter_server_errors.values.count : 0;
+  // Read each count safely: a k6 summary may nest metric values under `values`
+  // (the default) or sit them flat on the metric. Optional chaining keeps this
+  // from throwing on a different shape; a missing count falls back to 0.
+  const count = (name) =>
+    data?.metrics?.[name]?.values?.count ?? data?.metrics?.[name]?.count ?? 0;
+  const acceptedCount = count('enter_accepted');
+  const throttledCount = count('enter_throttled');
+  const serverCount = count('enter_server_errors');
   return {
+    'load-test/summary.json': JSON.stringify(data, null, 2),
     stdout: `\nFairDraw load test summary
   attempts      : ${ENTRIES}
   accepted (202): ${acceptedCount}
