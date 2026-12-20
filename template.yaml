@@ -194,10 +194,20 @@ Resources:
       StageName: !Ref StageName
       Auth:
         ApiKeyRequired: true
+        AddApiKeyRequiredToCorsPreflight: false
       Cors:
         AllowOrigin: !Sub "'${CorsOrigin}'"
         AllowHeaders: "'content-type,x-api-key'"
         AllowMethods: "'GET,POST,OPTIONS'"
+      GatewayResponses:
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
+        DEFAULT_5XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: !Sub "'${CorsOrigin}'"
 
   FairDrawApiKey:
     Type: AWS::ApiGateway::ApiKey
