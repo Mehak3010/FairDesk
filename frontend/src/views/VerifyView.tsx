@@ -79,7 +79,15 @@ export default function VerifyView({ initialDropId }: { initialDropId: string })
   };
 
   const allPass = checks !== null && checks.every((c) => c.ok);
-  const myIsWinner = result !== null && mine.trim() !== '' && result.winners.includes(mine.trim());
+  const receipt = mine.trim().toLowerCase();
+  const receiptStatus: 'winner' | 'listed' | 'missing' | null =
+    result === null || receipt === ''
+      ? null
+      : result.winners.includes(receipt)
+      ? 'winner'
+      : result.receipts.includes(receipt)
+      ? 'listed'
+      : 'missing';
 
   return (
     <section>
@@ -150,9 +158,13 @@ export default function VerifyView({ initialDropId }: { initialDropId: string })
               placeholder="paste your receipt"
             />
           </div>
-          {mine.trim() !== '' && (
-            <p className={myIsWinner ? 'win' : 'muted'}>
-              {myIsWinner ? 'This receipt is a winner.' : 'This receipt is not among the winners.'}
+          {receiptStatus !== null && (
+            <p className={receiptStatus === 'winner' ? 'win' : 'muted'}>
+              {receiptStatus === 'winner'
+                ? 'This receipt is a winner.'
+                : receiptStatus === 'listed'
+                ? 'Your entry is in the published list, but it was not selected.'
+                : 'This receipt is not in the published entry list. Check that you copied it correctly.'}
             </p>
           )}
         </>

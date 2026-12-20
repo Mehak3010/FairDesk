@@ -246,7 +246,7 @@ Tests were written first for the pure draw function, then the implementation was
 | Backend — coverage | statements / branches / functions / lines | **96.29% / 78.34% / 98.27% / 98.47%** (line gate ≥ 80% enforced in `jest.config.js`) |
 | Verifier — Python `unittest` | independent v1 implementation + vectors | **9 passed** |
 | Verifier — CLI | end-to-end `verify.py` over the sample drop | **PASS** (commitment, listHash, winners, entries.json cross-check) |
-| Frontend build | `tsc && vite build` | **clean** — `index.js` 152.64 kB (49.36 kB gzip), `index.css` 4.56 kB (1.44 kB gzip) |
+| Frontend build | `tsc && vite build` | **clean** — `index.js` 152.94 kB (49.52 kB gzip), `index.css` 4.56 kB (1.44 kB gzip) |
 
 Reproduce these numbers:
 
