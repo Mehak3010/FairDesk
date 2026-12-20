@@ -242,7 +242,7 @@ Tests were written first for the pure draw function, then the implementation was
 
 | Suite | What it covers | Result (measured) |
 | --- | --- | --- |
-| Backend — Jest | algorithm, handlers, status, SQS consumer, drop listing, load-test result writer | **69 passed, 69 total**, 7 suites |
+| Backend — Jest | algorithm, handlers, status, SQS consumer, drop listing, load-test result writer | **72 passed, 72 total**, 7 suites |
 | Backend — coverage | statements / branches / functions / lines | **96.29% / 78.34% / 98.27% / 98.47%** (line gate ≥ 80% enforced in `jest.config.js`) |
 | Verifier — Python `unittest` | independent v1 implementation + vectors | **9 passed** |
 | Verifier — CLI | end-to-end `verify.py` over the sample drop | **PASS** (commitment, listHash, winners, entries.json cross-check) |
@@ -288,14 +288,14 @@ The full procedure — including how to raise the usage plan's throttle for the 
 
 | Metric | Value |
 | --- | --- |
-| requests sent | _pending_ |
-| accepted (202) | _pending_ |
-| throttled (429) | _pending_ |
-| server errors (5xx) | _pending_ |
-| latency p50 | _pending_ |
-| latency p95 | _pending_ |
-| test date | _pending_ |
-| drop id | _pending_ |
+| requests sent | 5000 |
+| accepted (202) | 5000 |
+| throttled (429) | 0 |
+| server errors (5xx) | 0 |
+| latency p50 | 283 ms |
+| latency p95 | 607 ms |
+| test date | 2026-12-20 |
+| drop id | drop_7adf12f33906 |
 
 <!-- LOADTEST:END -->
 
